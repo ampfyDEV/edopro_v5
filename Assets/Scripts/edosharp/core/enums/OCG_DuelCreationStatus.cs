@@ -1,0 +1,14 @@
+namespace Edosharp.Core.Enums
+{
+    public enum OCG_DuelCreationStatus
+    {
+        OCG_DUEL_CREATION_SUCCESS,
+        OCG_DUEL_CREATION_NO_OUTPUT,
+        OCG_DUEL_CREATION_NOT_CREATED,
+        OCG_DUEL_CREATION_NULL_DATA_READER,
+        OCG_DUEL_CREATION_NULL_SCRIPT_READER,
+        OCG_DUEL_CREATION_INCOMPATIBLE_LUA_API,
+        OCG_DUEL_CREATION_NULL_RNG_SEED
+    }
+
+}
