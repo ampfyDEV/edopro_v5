@@ -13,13 +13,22 @@ namespace Edosharp.Core
     {
         private IntPtr _duel;
 
+        public ulong[] Seed { get; }
+
         public OCG_Duel(OCG_Player team1, OCG_Player team2, DuelFlag flag = DuelFlag.ModeMR5, ulong? seed = null)
+            : this(team1, team2, flag, SplitMix64(seed ?? GenerateSeed()))
         {
+        }
+
+        public OCG_Duel(OCG_Player team1, OCG_Player team2, DuelFlag flag, ulong[] seed4)
+        {
+            if (seed4 == null || seed4.Length != 4)
+                throw new ArgumentException("seed4 must have length 4.", nameof(seed4));
 
             CheckVersion();
 
-            ulong actualSeed = seed ?? GenerateSeed();
-            var opts = CreateDuelOptions(actualSeed, (ulong)flag, team1, team2);
+            Seed = (ulong[])seed4.Clone();
+            var opts = CreateDuelOptions(Seed, (ulong)flag, team1, team2);
 
             var status = (OCG_DuelCreationStatus)Api.OCG_CreateDuel(out _duel, in opts);
             if (status != OCG_DuelCreationStatus.OCG_DUEL_CREATION_SUCCESS || _duel == IntPtr.Zero)
@@ -153,9 +162,8 @@ namespace Edosharp.Core
                                  $"v{Api.ExpectedVersionMajor}.{Api.ExpectedVersionMinor}");
         }
 
-        private static OCG_DuelOptions CreateDuelOptions(ulong seed, ulong flags, OCG_Player team1, OCG_Player team2)
+        private static OCG_DuelOptions CreateDuelOptions(ulong[] s, ulong flags, OCG_Player team1, OCG_Player team2)
         {
-            var s = SplitMix64(seed);
             var opts = new OCG_DuelOptions();
             opts.SetSeed(s[0], s[1], s[2], s[3]);
             opts.flags = flags;

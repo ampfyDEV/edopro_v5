@@ -15,5 +15,6 @@ public static class GamePaths
     public static string stringConfPath = Path.Combine(root, "strings.conf");
 
     public static string windbotPath = Path.Combine(root, "Data/windbot");
+    public static string replayPath = Path.Combine(root, "Replays");
 
 }

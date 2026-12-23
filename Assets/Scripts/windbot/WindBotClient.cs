@@ -37,7 +37,9 @@ namespace Edosharp.WindBot
             string dialog = "default",
             int fixedHand = 0,
             bool debug = false,
-            bool chat = false)
+            bool chat = false,
+            int team0Count = 1,
+            int team1Count = 1)
         {
             if (!WindBotHost.IsInitialized)
                 throw new InvalidOperationException("Call WindBotHost.Initialize(...) before creating a WindBotClient.");
@@ -49,7 +51,7 @@ namespace Edosharp.WindBot
             // Run lobby handshake synchronously in-memory so Deck is immediately ready
             string seat0 = seat == 0 ? botName : opponentName;
             string seat1 = seat == 0 ? opponentName : botName;
-            FeedStoc(StocMessage.JoinGame, BuildJoinGame(_config, bestOf));
+            FeedStoc(StocMessage.JoinGame, BuildJoinGame(_config, bestOf, team0Count, team1Count));
             FeedStoc(StocMessage.HsPlayerEnter, BuildPlayerEnter(seat0, 0));
             FeedStoc(StocMessage.HsPlayerEnter, BuildPlayerEnter(seat1, 1));
             FeedStoc(StocMessage.TypeChange, new[] { (byte)(seat & 0x0F) });

@@ -1,13 +1,14 @@
+using System.IO;
 using Edosharp.Data;
 using Edosharp.Host;
+using Edosharp.Replay;
+using Edosharp.Session;
 using Edosharp.WindBot;
 using UnityEngine;
 
 public class Program : MonoBehaviour
 {
-    private MatchController _match;
-    private WindBotClient _bot0, _bot1;
-    private Duelist _d0, _d1;
+    private OfflineMatchSession _session;
 
     void Start()
     {
@@ -16,85 +17,55 @@ public class Program : MonoBehaviour
             onLog: msg => Debug.Log($"[WindBot] {msg}"),
             onError: err => Debug.LogError($"[WindBot] {err}"));
 
-        var config = new DuelConfig();
-        _bot0 = new WindBotClient(config, deckName: "SkyStriker", botName: "Bot_SkyStriker", opponentName: "Bot_BlueEyes", seat: 0, bestOf: 3, debug: true);
-        _bot1 = new WindBotClient(config, deckName: "Blue-Eyes", botName: "Bot_BlueEyes", opponentName: "Bot_SkyStriker", seat: 1, bestOf: 3, debug: false);
+        var catalog = WindBotCatalog.Load(GamePaths.windbotPath);
+        var botA = catalog.FindByDeck("SkyStriker");
+        var botB = catalog.FindByDeck("Albaz");
+        Debug.Log($"[Catalog] Loaded {catalog.Count} bots | Matchup: {botA} vs {botB}");
 
-        _d0 = new Duelist("Bot_SkyStriker", _bot0, _bot0.Deck);
-        _d1 = new Duelist("Bot_BlueEyes", _bot1, _bot1.Deck);
-        _match = new MatchController(new DuelTeam(0, new[] { _d0 }), new DuelTeam(1, new[] { _d1 }), config, bestOf: 3);
+        _session = OfflineMatchSession.Create1v1(
+            ParticipantSpec.Bot(botA),
+            ParticipantSpec.Bot(botB),
+            new DuelConfig(),
+            bestOf: 3);
 
-        if (!_match.ValidateDecks(out var bad, out var res))
+        if (!_session.ValidateDecks(out var bad, out var err))
         {
-            Debug.LogError($"[Match] Deck invalid for {bad.Name}: {res}");
+            Debug.LogError($"[Session] Invalid deck for {bad.Name}: {err}");
             return;
         }
 
-        _bot0.OnResponse += r => _match.CurrentDuel?.Respond(_d0, r);
-        _bot1.OnResponse += r => _match.CurrentDuel?.Respond(_d1, r);
-        _bot0.OnSurrender += () => _match.CurrentDuel?.Surrender(_match.Teams[0]);
-        _bot1.OnSurrender += () => _match.CurrentDuel?.Surrender(_match.Teams[1]);
+        _session.OnRpsResolved += (c0, c1, tie) =>
+            Debug.Log($"[Session] RPS: {c0} vs {c1} {(tie ? "(tie)" : "")}");
 
-        while (_match.State == MatchState.RockPaperScissor)
+        _session.OnStateChanged += state =>
         {
-            _match.SubmitRps(_match.Teams[0], _bot0.PickRps());
-            _match.SubmitRps(_match.Teams[1], _bot1.PickRps());
-        }
+            var m = _session.Match;
+            Debug.Log($"[Session] State -> {state} | Score {m.Wins[0]}-{m.Wins[1]} | Games={m.GamesPlayed}");
+            if (state == MatchState.Finished)
+            {
+                var replay = _session.CurrentDuel.Replay;
+                string path = Path.Combine(GamePaths.replayPath, "last_test.yrpX");
+                replay.Save(path);
 
-        StartNextGame();
-    }
+                var loaded = DuelReplay.Load(path);
+                var player = new ReplayPlayer(loaded);
+                player.DrainAll();
 
-    private void StartNextGame()
-    {
-        bool goFirst = (_match.TurnChooser.Id == 0 ? _bot0 : _bot1).PickTurnOrder();
-        Debug.Log($"[Match] Game {_match.GamesPlayed + 1} | Score {_match.Wins[0]}-{_match.Wins[1]} | Chooser={_match.TurnChooser.ActiveDuelist.Name} goFirst={goFirst}");
-        _match.ChooseTurnOrder(_match.TurnChooser, goFirst);
-    }
+                var sim = ReplayPlayer.SimulateYrp1(loaded);
+                Debug.Log($"[Replay] Saved {new FileInfo(path).Length} bytes | " +
+                          $"Streamed: Turns={player.CurrentTurn} LP={player.State.Players[0].Lp} vs {player.State.Players[1].Lp} Msgs={loaded.Messages.Count} | " +
+                          $"YRP1 Sim: Ok={sim.Ok} Turns={sim.Turns} WinnerCoreTeam={sim.Winner} Responses={sim.ResponsesConsumed}/{sim.TotalResponses}");
+            }
+        };
 
-    private void DrainBots()
-    {
-        while (_bot0.HasPendingMessages) _bot0.Pump();
-        while (_bot1.HasPendingMessages) _bot1.Pump();
+        _session.Start();
     }
 
     void Update()
     {
-        if (_match == null) return;
-
-        if (_match.State == MatchState.Dueling)
-        {
-            for (int i = 0; i < 10 && _match.State == MatchState.Dueling; i++)
-            {
-                if (!_bot0.Pump() && !_bot1.Pump())
-                    break;
-            }
-        }
-        else if (_match.State == MatchState.Sidedecking)
-        {
-            DrainBots();
-            Debug.Log($"[Match] Game {_match.GamesPlayed} ended (Turns: {_match.CurrentDuel?.TurnCount}) | Score {_match.Wins[0]}-{_match.Wins[1]} -> Sidedecking");
-
-            bool ok0 = _match.SubmitSidedeck(_d0, _bot0.GetSidedeck());
-            bool ok1 = _match.SubmitSidedeck(_d1, _bot1.GetSidedeck());
-            if (!ok0 || !ok1)
-            {
-                Debug.LogError($"[Match] Sidedeck rejected: ok0={ok0}, ok1={ok1}");
-                _match.Dispose();
-                _match = null;
-                return;
-            }
-
-            StartNextGame();
-        }
-        else if (_match.State == MatchState.Finished)
-        {
-            DrainBots();
-            string winner = _match.MatchWinner != null ? _match.MatchWinner.ActiveDuelist.Name : "Draw";
-            Debug.Log($"[Match] Bo3 Finished! Winner: {winner} | Final Score {_match.Wins[0]}-{_match.Wins[1]} | Last Game Turns: {_match.CurrentDuel?.TurnCount}");
-            _match.Dispose();
-            _match = null;
-        }
+        if (_session == null || _session.State == MatchState.Finished) return;
+        _session.Tick(maxLocalEvents: 10, maxBotSteps: 10);
     }
 
-    void OnDestroy() => _match?.Dispose();
+    void OnDestroy() => _session?.Dispose();
 }

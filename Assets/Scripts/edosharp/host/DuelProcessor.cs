@@ -6,6 +6,7 @@ using Edosharp.Core.Enums;
 using Edosharp.Core.Structs;
 using Edosharp.Data;
 using Edosharp.Messages;
+using Edosharp.Replay;
 
 namespace Edosharp.Host
 {
@@ -45,6 +46,8 @@ namespace Edosharp.Host
         public uint TurnCount { get; private set; }
         public uint? MatchKillReason { get; private set; }
 
+        public DuelReplay Replay { get; private set; }
+
         public event Action<DuelProcessor> OnFinished;
 
         public DuelProcessor(DuelTeam[] teams, DuelConfig config = null)
@@ -66,7 +69,15 @@ namespace Edosharp.Host
                 var rng = _config.Seed.HasValue
                     ? new Random(unchecked((int)_config.Seed.Value))
                     : new Random();
-                AddExtraRuleCards();
+                var extraCards = AddExtraRuleCards();
+                Replay = new DuelReplay(
+                    (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    _duel.Seed,
+                    _config.StartingLP,
+                    _config.StartingDraw,
+                    _config.DrawPerTurn,
+                    _config.Flags,
+                    extraCards);
                 LoadDecks(rng);
             }
             catch
@@ -94,6 +105,7 @@ namespace Edosharp.Host
                     var deck = team.Duelists[slot].Deck;
                     var main = deck.ShuffleOrReverse(shuffle: !_config.DontShuffle, rng: rng);
                     AddDeck(coreTeam, duelistIdx, main, deck.Extra);
+                    Replay?.AddDuelist(coreTeam, duelistIdx, team.Duelists[slot].Name, main, deck.Extra);
                 }
             }
         }
@@ -134,9 +146,12 @@ namespace Edosharp.Host
             ushort extra1 = (ushort)_duel.QueryCount(1, CardLocation.Extra);
 
             uint lp = _config.StartingLP;
-            _teams[0].SendToTeam(DuelMessage.Start(0, lp, lp, deck0, extra0, deck1, extra1));
+            var startMsg0 = DuelMessage.Start(0, lp, lp, deck0, extra0, deck1, extra1);
+            Replay?.RecordMessage(startMsg0);
+            _teams[0].SendToTeam(startMsg0);
             _teams[1].SendToTeam(DuelMessage.Start(1, lp, lp, deck0, extra0, deck1, extra1));
 
+            RecordInitialDecks();
             SendExtraDecks();
             Process();
         }
@@ -154,14 +169,25 @@ namespace Edosharp.Host
                     overlay_seq = 0
                 };
                 byte[] buf = _duel.QueryLocation(in info);
-                _teams[team].SendToTeam(DuelMessage.UpdateData(team, CardLocation.Extra, buf));
+                var msg = DuelMessage.UpdateData(team, CardLocation.Extra, buf);
+                Replay?.RecordMessage(msg);
+                _teams[team].SendToTeam(msg);
+            }
+        }
+        private void RecordInitialDecks()
+        {
+            if (Replay == null) return;
+            for (byte team = 0; team < 2; team++)
+            {
+                var info = new OCG_QueryInfo { flags = CardQuery.FlagsDeck, con = team, loc = (uint)CardLocation.Deck };
+                Replay.RecordMessage(DuelMessage.UpdateData(team, CardLocation.Deck, _duel.QueryLocation(in info)));
             }
         }
 
-        private void AddExtraRuleCards()
+        private List<uint> AddExtraRuleCards()
         {
             var extraCards = ExtraRuleCards.GetCardCodes(_config.ExtraRules);
-            if (extraCards.Count == 0) return;
+            if (extraCards.Count == 0) return extraCards;
 
             var info = new OCG_NewCardInfo
             {
@@ -178,6 +204,8 @@ namespace Edosharp.Host
                 info.code = code;
                 _duel.AddCard(in info);
             }
+
+            return extraCards;
         }
 
         public void Respond(Duelist sender, byte[] response)
@@ -186,6 +214,7 @@ namespace Edosharp.Host
                 return;
 
             IsWaiting = false;
+            Replay?.RecordResponse(response);
             _duel.SetResponse(response);
             Process();
         }
@@ -241,6 +270,7 @@ namespace Edosharp.Host
             {
                 if (_retryCount[_waitingTeam]++ < 1)
                 {
+                    Replay?.PopLastResponse();
                     if (_lastHint != null)
                         WaitingDuelist?.Client?.OnMessage(_lastHint);
                     if (_lastRequest != null)
@@ -289,6 +319,7 @@ namespace Edosharp.Host
                         overlay_seq = 0
                     };
                     byte[] full = _duel.Query(in qInfo);
+                    Replay?.RecordMessage(DuelMessage.UpdateCard(req.Con, req.Loc, (byte)req.Seq, full));
                     byte[] ownerBuf = CardQuery.StripSingleQuery(full, forOpponent: false);
                     byte[] oppBuf = CardQuery.StripSingleQuery(full, forOpponent: true);
                     _teams[req.Con].SendToTeam(DuelMessage.UpdateCard(req.Con, req.Loc, (byte)req.Seq, ownerBuf));
@@ -296,18 +327,16 @@ namespace Edosharp.Host
                 }
                 else
                 {
+                    if (req.Loc == CardLocation.Deck && Replay == null)
+                        continue;
+
+                    var qInfo = new OCG_QueryInfo { flags = req.Flags, con = req.Con, loc = (uint)req.Loc };
+                    byte[] full = _duel.QueryLocation(in qInfo);
+                    Replay?.RecordMessage(DuelMessage.UpdateData(req.Con, req.Loc, full));
+
                     if (req.Loc == CardLocation.Deck)
                         continue; // Multirole only queries Deck to record into replays
 
-                    var qInfo = new OCG_QueryInfo
-                    {
-                        flags = req.Flags,
-                        con = req.Con,
-                        loc = (uint)req.Loc,
-                        seq = 0,
-                        overlay_seq = 0
-                    };
-                    byte[] full = _duel.QueryLocation(in qInfo);
 
                     if (req.Loc == CardLocation.Extra)
                     {
@@ -325,6 +354,7 @@ namespace Edosharp.Host
 
         private void Distribute(byte[] msg)
         {
+            Replay?.RecordMessage(msg);
             switch (CoreMessage.GetDistributionType(msg))
             {
                 case MsgDistType.SpecificTeamDuelistStripped:
@@ -383,6 +413,7 @@ namespace Edosharp.Host
         private void BroadcastWin(byte winnerCore, byte reason)
         {
             var winMsg = DuelMessage.Win(winnerCore, reason);
+            Replay?.RecordMessage(winMsg);
             _teams[0].SendToTeam(winMsg);
             _teams[1].SendToTeam(winMsg);
         }
